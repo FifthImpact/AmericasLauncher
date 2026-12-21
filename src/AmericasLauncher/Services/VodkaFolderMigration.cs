@@ -11,7 +11,12 @@ namespace AmericasLauncher.Services;
 /// </summary>
 public static class VodkaFolderMigration
 {
-    public enum RestoreResult { Nothing, Restored, Conflict }
+    /// <summary>
+    /// Nothing: nothing to move. Restored: everything that was to move moved. Conflict: a title folder is in both data
+    /// folders, so no saves moved at all. Failed: a move failed (a locked file, a full drive); what did not move stays in
+    /// the runner folder and is tried again on the next start.
+    /// </summary>
+    public enum RestoreResult { Nothing, Restored, Conflict, Failed }
 
     /// <summary>A title folder in Vodka's data folder (data\7952987A): it holds the saves and settings of one game.</summary>
     private static readonly Regex TitleFolder = new("^[0-9A-Fa-f]{8}$", RegexOptions.CultureInvariant);
@@ -48,40 +53,61 @@ public static class VodkaFolderMigration
 
     /// <summary>
     /// Moves runnerDir\data and runnerDir\cache into <paramref name="savesRoot"/>. The data folder moves only when it holds
-    /// a title folder, so a data folder that came with a release is left alone. Entries that already exist in the saves
-    /// folder are never overwritten: a title folder found in both places is a <see cref="RestoreResult.Conflict"/>
-    /// and both copies stay where they are.
+    /// a title folder, so a data folder that came with a release is left alone. Nothing is ever overwritten:
+    /// <list type="bullet">
+    /// <item>When a title folder is in both data folders, no saves move at all (<see cref="RestoreResult.Conflict"/>),
+    /// so the runner folder still holds every save made with 3.5.4 if the player picks it as the saves folder.</item>
+    /// <item>The cache moves whatever happens to the saves, but only on the same drive: on another drive it is left
+    /// where it is, since Vodka rebuilds it and copying gigabytes would hold up the launcher's start.</item>
+    /// </list>
     /// </summary>
     public static RestoreResult RestoreFromRunnerFolder(string runnerDir, string savesRoot, Action<string> log,
         bool moveData = true, bool moveCache = true)
     {
         if (SamePath(runnerDir, savesRoot) || !Directory.Exists(runnerDir)) return RestoreResult.Nothing;
-        var moved = 0;
+        int moved = 0, failed = 0;
+        var conflict = false;
         var fromData = Path.Combine(runnerDir, "data");
-        if (moveData && TitleFolders(fromData).Length > 0)
+        var toData = Path.Combine(savesRoot, "data");
+        var titles = moveData ? TitleFolders(fromData) : Array.Empty<string>();
+        if (titles.Any(t => Directory.Exists(Path.Combine(toData, Path.GetFileName(t))) || File.Exists(Path.Combine(toData, Path.GetFileName(t)))))
+            conflict = true;   // checked before anything moves: a partial move would split one player's saves
+        else if (titles.Length > 0)
         {
-            moved += MoveAll(fromData, Path.Combine(savesRoot, "data"), log, removeEmptySource: true);
-            if (TitleFolders(fromData).Length > 0)
+            var (m, f) = MoveAll(fromData, toData, log, removeEmptySource: true);
+            moved += m;
+            failed += f;
+        }
+
+        var fromCache = Path.Combine(runnerDir, "cache");
+        if (moveCache && Directory.Exists(fromCache))
+        {
+            if (!SameDrive(fromCache, savesRoot))
+                log($"Left Vodka's cache in {fromCache}: it is on another drive than {savesRoot}, and Vodka rebuilds it there.");
+            else
             {
-                log($"[!!] Saves were found in both {fromData} and {Path.Combine(savesRoot, "data")}. Nothing was overwritten.");
-                return RestoreResult.Conflict;
+                var (m, f) = MoveAll(runnerDir, savesRoot, log, new[] { "cache" }, removeEmptySource: false);
+                moved += m;
+                failed += f;
             }
         }
-        // The cache can be rebuilt: a cache already in the saves folder wins, and the one in the runner folder stays.
-        if (moveCache) moved += MoveAll(runnerDir, savesRoot, log, new[] { "cache" }, removeEmptySource: false);
+
         if (moved > 0) log($"Moved {moved} item(s) of Vodka's saves and cache from {runnerDir} back to {savesRoot}.");
-        return moved > 0 ? RestoreResult.Restored : RestoreResult.Nothing;
+        if (failed > 0) log($"[!!] {failed} item(s) could not be moved from {runnerDir}. They stay there and are tried again on the next start.");
+        return conflict ? RestoreResult.Conflict
+            : failed > 0 ? RestoreResult.Failed
+            : moved > 0 ? RestoreResult.Restored : RestoreResult.Nothing;
     }
 
     /// <summary>
     /// Moves every entry of <paramref name="from"/> into <paramref name="to"/>, also onto another drive. An entry that
-    /// already exists in the target is left where it is. Returns how many entries were moved.
+    /// already exists in the target is left where it is. Returns how many entries moved and how many failed.
     /// </summary>
-    public static int MoveAll(string from, string to, Action<string> log, IReadOnlyCollection<string>? onlyNames = null,
-        bool removeEmptySource = true)
+    internal static (int Moved, int Failed) MoveAll(string from, string to, Action<string> log,
+        IReadOnlyCollection<string>? onlyNames = null, bool removeEmptySource = true)
     {
-        if (!Directory.Exists(from)) return 0;
-        var moved = 0;
+        if (!Directory.Exists(from)) return (0, 0);
+        int moved = 0, failed = 0;
         foreach (var entry in Directory.GetFileSystemEntries(from))
         {
             var name = Path.GetFileName(entry);
@@ -95,22 +121,31 @@ public static class VodkaFolderMigration
             try
             {
                 Directory.CreateDirectory(to);
-                var sameDrive = string.Equals(Path.GetPathRoot(Path.GetFullPath(entry)), Path.GetPathRoot(Path.GetFullPath(target)),
-                    StringComparison.OrdinalIgnoreCase);
-                if (Directory.Exists(entry))
-                {
-                    if (sameDrive) Directory.Move(entry, target);
-                    else FolderTransfer.Move(entry, target, new Progress<(long Done, long Total)>(), FolderTransfer.Measure(entry));
-                }
+                // FolderTransfer renames on the same drive and copies, then removes, across drives.
+                if (Directory.Exists(entry)) FolderTransfer.Move(entry, target, new Progress<(long Done, long Total)>(), 0);
                 else File.Move(entry, target);   // File.Move copies across drives by itself
                 moved++;
             }
+            catch (FolderTransfer.LeftoverException ex)
+            {
+                // Everything arrived, but part of the old copy could not be removed. Renamed so it is not taken for a
+                // second copy of the saves on the next start; nothing in it is deleted.
+                moved++;
+                var aside = entry + ".leftover-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                try { Directory.Move(entry, aside); log($"Moved {entry} to {target}; the rest of the old copy is kept in {aside}: {ex.Message}"); }
+                catch (Exception inner) when (inner is IOException or UnauthorizedAccessException)
+                {
+                    failed++;
+                    log($"[!!] Moved {entry} to {target}, but part of the old copy stays in {entry}: {inner.Message}");
+                }
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                failed++;
                 log($"Could not move {entry}: {ex.Message}");
             }
         }
-        if (!removeEmptySource) return moved;
+        if (!removeEmptySource) return (moved, failed);
         try
         {
             if (Directory.GetFileSystemEntries(from).Length == 0) Directory.Delete(from);
@@ -119,8 +154,11 @@ public static class VodkaFolderMigration
         {
             log($"Could not remove the empty folder {from}: {ex.Message}");
         }
-        return moved;
+        return (moved, failed);
     }
+
+    private static bool SameDrive(string a, string b) =>
+        string.Equals(Path.GetPathRoot(Path.GetFullPath(a)), Path.GetPathRoot(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
 
     private static bool SamePath(string a, string b) =>
         string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),

@@ -210,11 +210,11 @@ public partial class MainWindow
         var runnerDir = RunnerService.VodkaReleaseDir;
         var data = Path.Combine(runnerDir, "data");
         if (VodkaFolderMigration.TitleFolders(data).Length == 0 && !Directory.Exists(Path.Combine(runnerDir, "cache"))) return;
-        if (Process.GetProcessesByName("vodka").Length > 0) return;
+        var vodka = _profiles.FirstOrDefault(IsVodkaOnly);
+        if (VodkaIsRunning(vodka)) return;
         var log = _runnerLogs.WriterFor("vodka");
         var savesRoot = RunnerService.DefaultVodkaRoot;
         // A data or cache folder set in Vodka's launch options is the one the game uses: that part stays where it is.
-        var vodka = _profiles.FirstOrDefault(IsVodkaOnly);
         bool OptionSet(string key) => vodka != null && VodkaOption(vodka, key) != null;
         VodkaFolderMigration.RestoreResult result;
         try
@@ -228,13 +228,13 @@ public partial class MainWindow
             return;
         }
         if (result != VodkaFolderMigration.RestoreResult.Conflict || _config.VodkaSavesConflictShown) return;
-        _config.VodkaSavesConflictShown = true;
-        _configService.Save(_config);
         var current = Path.Combine(savesRoot, "data");
+        log($"[!!] Saves were found in both {data} and {current}. No saves were moved, and nothing was overwritten.");
         _ = Dispatcher.BeginInvoke(new Action(() =>
             {
                 // Yes: the saves made with 3.5.4 become the saves folder. No: the current one stays. Nothing moves either way,
-                // and Manage > Reset saves folder goes back to the default one.
+                // and Manage > Reset saves folder goes back to the default one. The notice counts as answered only once the
+                // answer is applied: closing the launcher first, or a Yes that has to wait, asks again on the next start.
                 var useRunnerSaves = LocBox.Show(
                     "Vodka found saves in two folders. It uses your saves in:\n\n" + current +
                     "\n\nThe saves made with launcher 3.5.4 are in:\n\n" + data +
@@ -242,9 +242,36 @@ public partial class MainWindow
                     "Yes: Vodka uses " + runnerDir + " as its saves folder. No: it keeps using " + savesRoot + ". " +
                     "No files are moved either way, and you can switch later with Manage.",
                     "Vodka", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
-                if (useRunnerSaves && CanChangeVodkaFolder()) SetVodkaFolder(runnerDir);
+                if (useRunnerSaves)
+                {
+                    if (!CanChangeVodkaFolder()) return;   // it said to wait; asked again on the next start
+                    SetVodkaFolder(runnerDir);
+                }
+                _config.VodkaSavesConflictShown = true;
+                _configService.Save(_config);
             }),
             System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    /// <summary>
+    /// True while Vodka runs: vodka.exe, or the exe the installed release or the source build starts (a release may name
+    /// its exe differently).
+    /// </summary>
+    private static bool VodkaIsRunning(RunnerProfile? vodka)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "vodka" };
+        if (vodka != null)
+        {
+            try { names.Add(Path.GetFileNameWithoutExtension(RunnerService.ExePath(vodka))); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
+        foreach (var name in names.Where(n => n.Length > 0))
+        {
+            var processes = Process.GetProcessesByName(name);
+            try { if (processes.Length > 0) return true; }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+        return false;
     }
 
     /// <summary>Vodka: downloads the newest stable release's Windows zip and unpacks it into %LOCALAPPDATA%\vodka.</summary>

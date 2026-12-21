@@ -48,7 +48,7 @@ try
     Scenario("3.5.2 > 3.5.3 > 3.5.4, chosen folder", s =>
     {
         s.Play(s.Larp, "old");                               // 3.5.2: default folder
-        VodkaFolderMigration.MoveAll(s.Larp, s.Custom, _ => { }, new[] { "cache", "data", "mods" });   // 3.5.3: Move Vodka folder
+        Legacy354.MoveAll(s.Larp, s.Custom, _ => { }, new[] { "cache", "data", "mods" });   // 3.5.3: Move Vodka folder
         s.Play(s.Custom, "slot1");                           // 3.5.3 and 3.5.4 both start Vodka from the chosen folder
         s.Run354Install(chosen: s.Custom);                   // 3.5.4 leaves a chosen folder alone
         s.Play(s.Custom, "slot2");
@@ -84,9 +84,37 @@ try
     {
         s.Play(s.Larp, "old");
         s.Play(s.Runner, "new");                             // 3.5.4 started the old build with the runner folder's data
+        s.Cache(s.Runner);
         Expect(s, Restore(s, chosen: ""), Result.Conflict);
         Check("larp saves untouched", s.HasSave(s.Larp, "old") && !s.HasSave(s.Larp, "new"));
         Check("3.5.4 saves left in the runner folder", s.HasSave(s.Runner, "new"));
+        Check("the cache moves although the saves do not", Directory.Exists(Path.Combine(s.Larp, "cache", "pipelines")));
+        Expect(s, Restore(s, chosen: ""), Result.Conflict);   // the next start (after No): still nothing moves
+        Check("still nothing overwritten", s.HasSave(s.Larp, "old") && s.HasSave(s.Runner, "new"));
+    });
+
+    Scenario("one title in both, another only in the runner folder", s =>
+    {
+        s.Play(s.Larp, "old");
+        s.Play(s.Runner, "new");
+        s.Play(s.Runner, "other", title: "0000ABCD");
+        Expect(s, Restore(s, chosen: ""), Result.Conflict);
+        Check("no saves moved at all", !s.HasSave(s.Larp, "other", "0000ABCD") && !s.HasSave(s.Larp, "new"));
+        Check("runner folder keeps every 3.5.4 save (for Yes)", s.HasSave(s.Runner, "new") && s.HasSave(s.Runner, "other", "0000ABCD"));
+    });
+
+    Scenario("a save file is locked", s =>
+    {
+        s.InstallRelease();
+        s.Play(s.Runner, "locked");
+        using (new FileStream(Path.Combine(s.Runner, "data", "7952987A", "saves", "locked"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Expect(s, Restore(s, chosen: ""), Result.Failed);   // not reported as saves in both folders
+            Check("save stays in the runner folder", s.HasSave(s.Runner, "locked"));
+            Check("nothing half-moved into larp", !Directory.Exists(Path.Combine(s.Larp, "data", "7952987A")));
+        }
+        Expect(s, Restore(s, chosen: ""), Result.Restored);     // the next start, with the file free again
+        Check("save moved once the file is free", s.HasSave(s.Larp, "locked") && !s.HasSave(s.Runner, "locked"));
     });
 
     Scenario("3.5.3 > 3.5.4, played, then Install (move skipped)", s =>
@@ -209,8 +237,9 @@ try
                 s.Cache(otherDrive);
                 Expect(s, VodkaFolderMigration.RestoreAtStartup("", s.Larp, otherDrive, log.Add), Result.Restored);
                 Check("saves copied across drives", s.HasSave(s.Larp, "far"));
-                Check("cache copied across drives", Directory.Exists(Path.Combine(s.Larp, "cache", "pipelines")));
-                Check("nothing left on the other drive", !Directory.Exists(Path.Combine(otherDrive, "data")) && !Directory.Exists(Path.Combine(otherDrive, "cache")));
+                Check("cache not copied across drives", !Directory.Exists(Path.Combine(s.Larp, "cache")));
+                Check("cache left on the other drive", Directory.Exists(Path.Combine(otherDrive, "cache", "pipelines")));
+                Check("no saves left on the other drive", !Directory.Exists(Path.Combine(otherDrive, "data")));
             }
             finally
             {
@@ -233,7 +262,7 @@ if (failures.Count > 0)
     return 1;
 }
 Console.WriteLine("Vodka saves checks passed: paths, fresh 3.5.4, 3.5.2>3.5.3>3.5.4 chosen folder, 3.5.3>3.5.4 default, chosen larp, " +
-    "release data, moved runner, launch options, notice Yes, " + (crossDriveRan ? "another drive." : "another drive SKIPPED (one drive)."));
+    "release data, moved runner, launch options, notice Yes, partial duplicate, locked file, " + (crossDriveRan ? "another drive." : "another drive SKIPPED (one drive)."));
 return 0;
 
 Result Restore(Setup s, string chosen) => VodkaFolderMigration.RestoreAtStartup(chosen, s.Larp, s.Runner, log.Add);
@@ -292,8 +321,49 @@ sealed record Setup(string Root)
     public string Run354Install(string chosen)
     {
         var isDefault = chosen == "" || string.Equals(Path.GetFullPath(chosen).TrimEnd('\\'), Larp, StringComparison.OrdinalIgnoreCase);
-        if (isDefault) VodkaFolderMigration.MoveAll(Larp, Runner, _ => { }, new[] { "cache", "data" });
+        if (isDefault) Legacy354.MoveAll(Larp, Runner, _ => { }, new[] { "cache", "data" });
         InstallRelease();
         return isDefault ? "" : chosen;
+    }
+}
+
+/// <summary>VodkaFolderMigration.MoveAll exactly as launcher 3.5.4 shipped it, to reproduce what 3.5.4 left on disk.</summary>
+static class Legacy354
+{
+    public static int MoveAll(string from, string to, Action<string> log, IReadOnlyCollection<string>? onlyNames = null)
+    {
+        if (!Directory.Exists(from)) return 0;
+        Directory.CreateDirectory(to);
+        var moved = 0;
+        foreach (var entry in Directory.GetFileSystemEntries(from))
+        {
+            var name = Path.GetFileName(entry);
+            if (onlyNames != null && !onlyNames.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+            var target = Path.Combine(to, name);
+            if (File.Exists(target) || Directory.Exists(target))
+            {
+                log($"Left {entry} in place: {target} already exists.");
+                continue;
+            }
+            try
+            {
+                if (Directory.Exists(entry)) Directory.Move(entry, target);
+                else File.Move(entry, target);
+                moved++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log($"Could not move {entry}: {ex.Message}");
+            }
+        }
+        try
+        {
+            if (Directory.GetFileSystemEntries(from).Length == 0) Directory.Delete(from);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log($"Could not remove the empty folder {from}: {ex.Message}");
+        }
+        return moved;
     }
 }
