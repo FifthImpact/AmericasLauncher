@@ -116,10 +116,10 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Moves the Vodka folder's cache, data (saves) and mods to a folder the user picks and makes that folder the
-    /// Vodka folder; Vodka then starts from there (LARP_CACHE_DIR / LARP_DATA_DIR). The new folder may be on another
-    /// drive. The Vodka folder changes only when every part has arrived: after a failure the parts that had already
-    /// moved are put back. Installed Vodka stays where it is.
+    /// Moves the Vodka runner folder (vodka.exe, its runtimes and mods) to a folder the user picks; Vodka then starts
+    /// from there. The new folder may be on another drive. The runner folder changes only when every part has arrived:
+    /// after a failure the parts that had already moved are put back. The saves folder (Use another saves folder…)
+    /// stays where it is.
     /// </summary>
     private async void MoveVodkaFolder()
     {
@@ -146,7 +146,7 @@ public partial class MainWindow
                 LocBox.Show("Pick a place outside the Vodka folder.", "Folders", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            // The whole runner folder: its exe, dll files, release state, saves, cache and mods
+            // The whole runner folder: its exe, dll files, release state and mods
             parts = Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName).Where(n => n != null).Select(n => n!).ToList();
             if (Directory.Exists(picked) && Directory.EnumerateFileSystemEntries(picked).Any())
             {
@@ -299,7 +299,7 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Makes the moved folder the Vodka runner folder: the exe, saves, cache and mods follow it, and the launch-option
+    /// Makes the moved folder the Vodka runner folder: the exe and mods follow it, and the launch-option
     /// paths that pointed into the old folder (LARP_DLSS_DIR and the others) point into the new one.
     /// </summary>
     private void SetVodkaRunnerFolder(string oldRoot, string newRoot)

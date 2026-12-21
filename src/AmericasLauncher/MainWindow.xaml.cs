@@ -95,6 +95,7 @@ public partial class MainWindow : Window
         RunnerService.CustomCacheRoot = _config.CustomCacheDir;
         RunnerService.VodkaRoot = _config.VodkaRoot;
         RunnerService.VodkaInstallDir = _config.VodkaInstallDir;
+        RestoreVodkaSavesFromRunnerFolder();   // saves and cache that launcher 3.5.4 kept beside vodka.exe
 
         MigrateAddedCustomRunners();
         // Fills the Launch list and selects its top runner (favourites first), the one Launch Game starts.

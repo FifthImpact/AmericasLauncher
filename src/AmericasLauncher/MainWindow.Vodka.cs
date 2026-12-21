@@ -200,36 +200,37 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Moves %LOCALAPPDATA%\larp (saves, cache, mods) into %LOCALAPPDATA%\vodka. Runs when the saved Vodka folder is
-    /// empty or is the old folder itself; a folder the player chose is left alone. Every case is logged.
+    /// At startup: launcher 3.5.4 kept Vodka's saves and cache in the runner folder (%LOCALAPPDATA%\vodka). With no saves
+    /// folder chosen, they move back to the default saves folder (%LOCALAPPDATA%\larp), where Vodka starts from again.
+    /// Nothing moves while Vodka is running; it is tried again on the next start. Saves found in both folders are not
+    /// merged: a notice names both, once.
     /// </summary>
-    private void MigrateLegacyVodkaFolder(Action<string> log)
+    private void RestoreVodkaSavesFromRunnerFolder()
     {
-        var legacy = RunnerService.LegacyVodkaRoot;
-        var chosen = RunnerService.VodkaRoot;
-        bool isDefault = string.IsNullOrWhiteSpace(chosen)
-            || string.Equals(Path.GetFullPath(chosen).TrimEnd('\\'), Path.GetFullPath(legacy).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-        if (!isDefault)
+        var runnerDir = RunnerService.VodkaReleaseDir;
+        var data = Path.Combine(runnerDir, "data");
+        if (VodkaFolderMigration.TitleFolders(data).Length == 0 && !Directory.Exists(Path.Combine(runnerDir, "cache"))) return;
+        if (Process.GetProcessesByName("vodka").Length > 0) return;
+        var log = _runnerLogs.WriterFor("vodka");
+        var savesRoot = RunnerService.DefaultVodkaRoot;
+        VodkaFolderMigration.RestoreResult result;
+        try { result = VodkaFolderMigration.RestoreAtStartup(RunnerService.VodkaRoot, savesRoot, runnerDir, log); }
+        catch (Exception ex)   // never block startup; the saves stay where they are and it is tried again next start
         {
-            log($"Not moving {legacy}: the Vodka folder is set to {chosen}.");
+            log($"[!!] Could not move Vodka's saves from {runnerDir} to {savesRoot}: {ex.Message}");
             return;
         }
-        if (!Directory.Exists(legacy))
-        {
-            log($"No old folder to move: {legacy} does not exist.");
-        }
-        else
-        {
-            // Only cache and data for now; anything else (mods, settings) stays in the old folder.
-            var moved = VodkaFolderMigration.MoveAll(legacy, RunnerService.VodkaReleaseDir, log, new[] { "cache", "data" });
-            log($"Moved {moved} item(s) (cache, data) from {legacy} to {RunnerService.VodkaReleaseDir}.");
-        }
-        if (!string.IsNullOrWhiteSpace(chosen))
-        {
-            RunnerService.VodkaRoot = "";
-            _config.VodkaRoot = "";
-            _configService.Save(_config);
-        }
+        if (result != VodkaFolderMigration.RestoreResult.Conflict || _config.VodkaSavesConflictShown) return;
+        _config.VodkaSavesConflictShown = true;
+        _configService.Save(_config);
+        var current = Path.Combine(savesRoot, "data");
+        _ = Dispatcher.BeginInvoke(new Action(() => LocBox.Show(
+                "Vodka found saves in two folders. It uses your saves in:\n\n" + current +
+                "\n\nThe saves made with launcher 3.5.4 were left in:\n\n" + data +
+                "\n\nNothing was overwritten. To keep playing those instead, choose Manage, then Use another saves folder…, and pick " +
+                runnerDir + ".",
+                "Vodka", MessageBoxButton.OK, MessageBoxImage.Information)),
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
     /// <summary>Vodka: downloads the newest stable release's Windows zip and unpacks it into %LOCALAPPDATA%\vodka.</summary>
@@ -258,13 +259,6 @@ public partial class MainWindow
             return;
         }
         var firstInstall = !_runners.IsInstalled(profile);
-        // Once, on the first download after this update: the cache and data move from the old %LOCALAPPDATA%\larp folder.
-        if (!_config.VodkaLegacyFolderMoved)
-        {
-            MigrateLegacyVodkaFolder(log);
-            _config.VodkaLegacyFolderMoved = true;
-            _configService.Save(_config);
-        }
         await InstallCustomReleaseAsync(profile, release);
 
         // Once: the notice that the build-based mods were removed.

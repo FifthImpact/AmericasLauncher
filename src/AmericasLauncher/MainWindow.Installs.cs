@@ -123,7 +123,7 @@ public partial class MainWindow
         // Runners built from source. The player's own copy is only run: never built, updated or deleted.
         var link = RunnerService.LinkedExe(p);
         var spot = new Spot(p.Id, p.Name,
-            link != null ? InstallFinder.RootOf(link) : p.Id == "vodka" ? RunnerService.VodkaReleaseDir : RunnerService.SourceDir(p),
+            link != null ? InstallFinder.RootOf(link) : VodkaShownFolder(p) ?? RunnerService.SourceDir(p),
             link != null ? File.Exists(link) ? SpotState.Linked : SpotState.LinkBroken
                 : _runners.IsInstalled(p) ? SpotState.Installed
                 // Downloaded but not built is not installed, and must not be called that.
@@ -173,6 +173,20 @@ public partial class MainWindow
         if (!folder.Equals(CnfDefaultFolderOf(runner), StringComparison.OrdinalIgnoreCase))
             more.Add(("Use the launcher's own folder", () => ResetCnfFolder(runner)));
         return new Spot(id, CnfDisplayName(runner), folder, state, () => CnfCheckFolder_Click(this, new RoutedEventArgs()), null, more);
+    }
+
+    /// <summary>
+    /// Vodka's folder on its row: the release folder once a release is installed (or when nothing is there yet, since
+    /// Install puts it there), but a Vodka still built from source (before launcher 3.5.4) is shown where it is. Showing
+    /// the release folder for it looked like a reset install, and Search this PC then offered the same copy as "In use".
+    /// Null for other runners.
+    /// </summary>
+    private static string? VodkaShownFolder(RunnerProfile p)
+    {
+        if (p.Id != "vodka") return null;
+        if (RunnerService.UsesRelease(p)) return RunnerService.VodkaReleaseDir;
+        return File.Exists(RunnerService.SourceExePath(p)) || RunnerService.HasSource(p)
+            ? RunnerService.SourceDir(p) : RunnerService.VodkaReleaseDir;
     }
 
     /// <summary>Vodka keeps saves, cache and mods apart from the runner: that folder has its own entries.</summary>

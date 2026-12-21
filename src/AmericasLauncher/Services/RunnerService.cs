@@ -15,12 +15,13 @@ public sealed class RunnerService
     public static string CustomRunnersRoot { get; set; } = "";
     public static string CustomCacheRoot { get; set; } = "";
 
-    /// <summary>Vodka's folder: the chosen one, or %LOCALAPPDATA%\vodka. Its cache is root\cache, its data root\data.</summary>
+    /// <summary>
+    /// Vodka's saves folder: the chosen one, or %LOCALAPPDATA%\larp (the portable data folder in a portable install).
+    /// Its cache is root\cache, its data root\data. It is kept apart from the runner folder (<see cref="VodkaReleaseDir"/>),
+    /// so installing, updating or moving the runner never touches the saves.
+    /// </summary>
     public static string VodkaRoot { get; set; } = "";
-    public static string DefaultVodkaRoot => VodkaReleaseDir;
-
-    /// <summary>The folder Vodka used before the release install: %LOCALAPPDATA%\larp. Moved into the Vodka folder once.</summary>
-    public static string LegacyVodkaRoot => Path.Combine(Paths.DataHome, "larp");
+    public static string DefaultVodkaRoot => Path.Combine(Paths.DataHome, "larp");
     public static string VodkaRootDirectory => string.IsNullOrWhiteSpace(VodkaRoot) ? DefaultVodkaRoot : VodkaRoot;
 
     /// <summary>Vodka's mods folder: sources\vodka\target\release\mods, beside vodka.exe (the game loads the mods there;
