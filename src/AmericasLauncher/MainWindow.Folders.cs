@@ -119,7 +119,7 @@ public partial class MainWindow
     /// Moves the Vodka runner folder (vodka.exe, its runtimes and mods) to a folder the user picks; Vodka then starts
     /// from there. The new folder may be on another drive. The runner folder changes only when every part has arrived:
     /// after a failure the parts that had already moved are put back. The saves folder (Use another saves folder…)
-    /// stays where it is.
+    /// stays where it is, unless it is inside the runner folder: then it moves with it.
     /// </summary>
     private async void MoveVodkaFolder()
     {
@@ -306,6 +306,12 @@ public partial class MainWindow
     {
         RunnerService.VodkaInstallDir = newRoot;
         _config.VodkaInstallDir = newRoot;
+        // A saves folder inside the runner folder (Use the saves made with launcher 3.5.4) moved with it.
+        var saves = string.IsNullOrWhiteSpace(RunnerService.VodkaRoot) ? ""
+            : Path.TrimEndingDirectorySeparator(Path.GetFullPath(RunnerService.VodkaRoot));
+        if (saves.Length > 0 && (saves.Equals(oldRoot, StringComparison.OrdinalIgnoreCase)
+                                 || saves.StartsWith(oldRoot + "\\", StringComparison.OrdinalIgnoreCase)))
+            _config.VodkaRoot = RunnerService.VodkaRoot = newRoot + saves[oldRoot.Length..];
         _configService.Save(_config);
         RepointVodkaPaths(oldRoot, newRoot);
         RefreshVodkaSavePage();

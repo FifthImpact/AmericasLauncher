@@ -35,11 +35,15 @@ public static class VodkaFolderMigration
     /// The startup repair. <paramref name="chosenRoot"/> is the saved Vodka saves folder ("" when none was chosen). A
     /// folder the player chose (D:\Games\VodkaSaves) is left alone, and so is the runner folder then; choosing the default
     /// folder itself (%LOCALAPPDATA%\larp) counts as no choice.
+    /// <paramref name="dataOptionSet"/> and <paramref name="cacheOptionSet"/>: the player's Vodka launch options set
+    /// LARP_DATA_DIR or LARP_CACHE_DIR. The game then uses that folder whatever the saves folder is (LaunchService keeps
+    /// the player's value), so the data or cache is left where it is: moving it would hide it from the game.
     /// </summary>
-    public static RestoreResult RestoreAtStartup(string chosenRoot, string defaultRoot, string runnerDir, Action<string> log)
+    public static RestoreResult RestoreAtStartup(string chosenRoot, string defaultRoot, string runnerDir, Action<string> log,
+        bool dataOptionSet = false, bool cacheOptionSet = false)
     {
         if (!string.IsNullOrWhiteSpace(chosenRoot) && !SamePath(chosenRoot, defaultRoot)) return RestoreResult.Nothing;
-        return RestoreFromRunnerFolder(runnerDir, defaultRoot, log);
+        return RestoreFromRunnerFolder(runnerDir, defaultRoot, log, moveData: !dataOptionSet, moveCache: !cacheOptionSet);
     }
 
     /// <summary>
@@ -48,12 +52,13 @@ public static class VodkaFolderMigration
     /// folder are never overwritten: a title folder found in both places is a <see cref="RestoreResult.Conflict"/>
     /// and both copies stay where they are.
     /// </summary>
-    public static RestoreResult RestoreFromRunnerFolder(string runnerDir, string savesRoot, Action<string> log)
+    public static RestoreResult RestoreFromRunnerFolder(string runnerDir, string savesRoot, Action<string> log,
+        bool moveData = true, bool moveCache = true)
     {
         if (SamePath(runnerDir, savesRoot) || !Directory.Exists(runnerDir)) return RestoreResult.Nothing;
         var moved = 0;
         var fromData = Path.Combine(runnerDir, "data");
-        if (TitleFolders(fromData).Length > 0)
+        if (moveData && TitleFolders(fromData).Length > 0)
         {
             moved += MoveAll(fromData, Path.Combine(savesRoot, "data"), log, removeEmptySource: true);
             if (TitleFolders(fromData).Length > 0)
@@ -63,7 +68,7 @@ public static class VodkaFolderMigration
             }
         }
         // The cache can be rebuilt: a cache already in the saves folder wins, and the one in the runner folder stays.
-        moved += MoveAll(runnerDir, savesRoot, log, new[] { "cache" }, removeEmptySource: false);
+        if (moveCache) moved += MoveAll(runnerDir, savesRoot, log, new[] { "cache" }, removeEmptySource: false);
         if (moved > 0) log($"Moved {moved} item(s) of Vodka's saves and cache from {runnerDir} back to {savesRoot}.");
         return moved > 0 ? RestoreResult.Restored : RestoreResult.Nothing;
     }

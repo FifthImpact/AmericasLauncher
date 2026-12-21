@@ -213,8 +213,15 @@ public partial class MainWindow
         if (Process.GetProcessesByName("vodka").Length > 0) return;
         var log = _runnerLogs.WriterFor("vodka");
         var savesRoot = RunnerService.DefaultVodkaRoot;
+        // A data or cache folder set in Vodka's launch options is the one the game uses: that part stays where it is.
+        var vodka = _profiles.FirstOrDefault(IsVodkaOnly);
+        bool OptionSet(string key) => vodka != null && VodkaOption(vodka, key) != null;
         VodkaFolderMigration.RestoreResult result;
-        try { result = VodkaFolderMigration.RestoreAtStartup(RunnerService.VodkaRoot, savesRoot, runnerDir, log); }
+        try
+        {
+            result = VodkaFolderMigration.RestoreAtStartup(RunnerService.VodkaRoot, savesRoot, runnerDir, log,
+                dataOptionSet: OptionSet("LARP_DATA_DIR"), cacheOptionSet: OptionSet("LARP_CACHE_DIR"));
+        }
         catch (Exception ex)   // never block startup; the saves stay where they are and it is tried again next start
         {
             log($"[!!] Could not move Vodka's saves from {runnerDir} to {savesRoot}: {ex.Message}");
@@ -224,12 +231,19 @@ public partial class MainWindow
         _config.VodkaSavesConflictShown = true;
         _configService.Save(_config);
         var current = Path.Combine(savesRoot, "data");
-        _ = Dispatcher.BeginInvoke(new Action(() => LocBox.Show(
-                "Vodka found saves in two folders. It uses your saves in:\n\n" + current +
-                "\n\nThe saves made with launcher 3.5.4 were left in:\n\n" + data +
-                "\n\nNothing was overwritten. To keep playing those instead, choose Manage, then Use another saves folder…, and pick " +
-                runnerDir + ".",
-                "Vodka", MessageBoxButton.OK, MessageBoxImage.Information)),
+        _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                // Yes: the saves made with 3.5.4 become the saves folder. No: the current one stays. Nothing moves either way,
+                // and Manage > Reset saves folder goes back to the default one.
+                var useRunnerSaves = LocBox.Show(
+                    "Vodka found saves in two folders. It uses your saves in:\n\n" + current +
+                    "\n\nThe saves made with launcher 3.5.4 are in:\n\n" + data +
+                    "\n\nNothing was overwritten. Use the saves made with launcher 3.5.4 instead?\n\n" +
+                    "Yes: Vodka uses " + runnerDir + " as its saves folder. No: it keeps using " + savesRoot + ". " +
+                    "No files are moved either way, and you can switch later with Manage.",
+                    "Vodka", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+                if (useRunnerSaves && CanChangeVodkaFolder()) SetVodkaFolder(runnerDir);
+            }),
             System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 

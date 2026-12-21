@@ -151,6 +151,73 @@ try
         Expect(s, VodkaFolderMigration.RestoreAtStartup("", s.Larp, moved, log.Add), Result.Restored);
         Check("saves back in larp", s.HasSave(s.Larp, "new"));
     });
+
+    // ---- LARP_DATA_DIR / LARP_CACHE_DIR in the player's launch options: the game uses those folders ------------------
+    Scenario("LARP_DATA_DIR set in launch options", s =>
+    {
+        s.InstallRelease();
+        s.Play(s.Runner, "mine");
+        s.Cache(s.Runner);
+        Expect(s, VodkaFolderMigration.RestoreAtStartup("", s.Larp, s.Runner, log.Add, dataOptionSet: true), Result.Restored);
+        Check("saves stay where LARP_DATA_DIR points", s.HasSave(s.Runner, "mine") && !s.HasSave(s.Larp, "mine"));
+        Check("cache still moves", Directory.Exists(Path.Combine(s.Larp, "cache")));
+    });
+
+    Scenario("LARP_CACHE_DIR set in launch options", s =>
+    {
+        s.InstallRelease();
+        s.Play(s.Runner, "mine");
+        s.Cache(s.Runner);
+        Expect(s, VodkaFolderMigration.RestoreAtStartup("", s.Larp, s.Runner, log.Add, cacheOptionSet: true), Result.Restored);
+        Check("cache stays where LARP_CACHE_DIR points", Directory.Exists(Path.Combine(s.Runner, "cache")) && !Directory.Exists(Path.Combine(s.Larp, "cache")));
+        Check("saves still move", s.HasSave(s.Larp, "mine"));
+    });
+
+    Scenario("both set in launch options", s =>
+    {
+        s.InstallRelease();
+        s.Play(s.Runner, "mine");
+        s.Cache(s.Runner);
+        Expect(s, VodkaFolderMigration.RestoreAtStartup("", s.Larp, s.Runner, log.Add, dataOptionSet: true, cacheOptionSet: true), Result.Nothing);
+        Check("nothing moved", s.HasSave(s.Runner, "mine") && Directory.Exists(Path.Combine(s.Runner, "cache")) && !Directory.Exists(s.Larp));
+    });
+
+    // ---- The notice's Yes: the runner folder becomes the chosen saves folder -----------------------------------------
+    Scenario("saves in both, Yes picked in the notice", s =>
+    {
+        s.Play(s.Larp, "old");
+        s.Play(s.Runner, "new");
+        Expect(s, Restore(s, chosen: ""), Result.Conflict);
+        Expect(s, Restore(s, chosen: s.Runner), Result.Nothing);   // the next start: a chosen folder is left alone
+        Check("both sets of saves untouched", s.HasSave(s.Larp, "old") && s.HasSave(s.Runner, "new"));
+        RunnerService.VodkaRoot = s.Runner;
+        Check("Vodka starts from the runner folder's saves", RunnerService.VodkaRootFor(new RunnerProfile { Id = "vodka" }) == s.Runner);
+        RunnerService.VodkaRoot = "";
+    });
+
+    // ---- Another drive: the runner folder was moved to another drive on 3.5.4 ----------------------------------------
+    // Runs when the build folder and the temp folder are on different drives (CI has one drive: skipped there).
+    var otherDrive = Path.Combine(AppContext.BaseDirectory, "vodka-saves-other-drive-" + Guid.NewGuid().ToString("N"));
+    if (!string.Equals(Path.GetPathRoot(otherDrive), Path.GetPathRoot(temp.FullName), StringComparison.OrdinalIgnoreCase))
+    {
+        crossDriveRan = true;
+        Scenario("runner folder on another drive", s =>
+        {
+            try
+            {
+                s.Play(otherDrive, "far");
+                s.Cache(otherDrive);
+                Expect(s, VodkaFolderMigration.RestoreAtStartup("", s.Larp, otherDrive, log.Add), Result.Restored);
+                Check("saves copied across drives", s.HasSave(s.Larp, "far"));
+                Check("cache copied across drives", Directory.Exists(Path.Combine(s.Larp, "cache", "pipelines")));
+                Check("nothing left on the other drive", !Directory.Exists(Path.Combine(otherDrive, "data")) && !Directory.Exists(Path.Combine(otherDrive, "cache")));
+            }
+            finally
+            {
+                try { Directory.Delete(otherDrive, true); } catch (IOException) { }
+            }
+        });
+    }
 }
 finally
 {
@@ -165,7 +232,8 @@ if (failures.Count > 0)
     foreach (var line in log) Console.Error.WriteLine("  log: " + line);
     return 1;
 }
-Console.WriteLine("Vodka saves checks passed: paths, fresh 3.5.4, 3.5.2>3.5.3>3.5.4 chosen folder, 3.5.3>3.5.4 default, chosen larp, release data, moved runner.");
+Console.WriteLine("Vodka saves checks passed: paths, fresh 3.5.4, 3.5.2>3.5.3>3.5.4 chosen folder, 3.5.3>3.5.4 default, chosen larp, " +
+    "release data, moved runner, launch options, notice Yes, " + (crossDriveRan ? "another drive." : "another drive SKIPPED (one drive)."));
 return 0;
 
 Result Restore(Setup s, string chosen) => VodkaFolderMigration.RestoreAtStartup(chosen, s.Larp, s.Runner, log.Add);
@@ -191,6 +259,7 @@ void Scenario(string name, Action<Setup> body)
 partial class Program
 {
     static string? current;
+    static bool crossDriveRan;
 }
 
 sealed record Setup(string Root)
