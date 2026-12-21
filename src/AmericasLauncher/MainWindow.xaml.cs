@@ -2661,7 +2661,9 @@ public partial class MainWindow : Window
         // git takes a moment to answer: the card shown before must not leave its pill and version line on this one.
         VersionText.Text = "";
         SetStatus("", "Text.StatusNone");
-        if (IsVodkaPlain(profile) && !RunnerService.UsesRelease(profile))
+        // Vodka with neither a release nor a source build. A Vodka built from source before 3.5.4 is installed: it runs,
+        // and its version is checked below as before. Install replaces it with the release.
+        if (IsVodkaPlain(profile) && !RunnerService.UsesRelease(profile) && !RunnerInstalled(profile))
         {
             VersionText.Text = "Version: not installed";
             SetStatus("Not installed", "Text.StatusIdle");
